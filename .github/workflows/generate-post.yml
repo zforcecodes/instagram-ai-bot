@@ -1,0 +1,54 @@
+name: Generate AI Instagram Post
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate-post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install llama.cpp
+        run: |
+          curl -fsSL --retry 3 \
+            https://github.com/ggml-org/llama.cpp/releases/download/b5600/llama-b5600-bin-ubuntu-x64.zip \
+            -o llama.zip
+          unzip -q llama.zip -d llama
+          chmod +x llama/build/bin/llama-cli
+          test -x llama/build/bin/llama-cli
+
+      - name: Download Qwen model
+        run: |
+          curl -fL --retry 3 --connect-timeout 30 \
+            https://huggingface.co/unsloth/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf \
+            -o model.gguf
+          test -s model.gguf
+
+      - name: Generate Instagram caption
+        run: |
+          ./llama/build/bin/llama-cli \
+            -m model.gguf \
+            --conversation \
+            --prompt "Write one short, interesting Instagram caption about artificial intelligence. Use simple English, include one interesting fact, and add three relevant hashtags. Do not invent statistics." \
+            -n 150 \
+            -c 1024 \
+            --temp 0.7 \
+            --no-display-prompt \
+            > caption.txt
+          test -s caption.txt
+          echo "===== GENERATED INSTAGRAM CAPTION ====="
+          cat caption.txt
+
+      - name: Save generated caption
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-instagram-caption
+          path: caption.txt
+          if-no-files-found: error

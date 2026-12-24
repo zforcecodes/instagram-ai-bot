@@ -36,8 +36,8 @@ Cricsheet under the Open Data Commons Attribution License.
 
 ## Test Instagram publishing
 
-The manual **Instagram Test Post** workflow publishes the repository logo with
-a clear `TEST POST` caption. This is a real, visible post on @thezforce, not a
+The manual **Instagram Test Post** workflow publishes a repository JPEG or PNG
+with the supplied caption. This is a real, visible post on @thezforce, not a
 dry run. It only runs from `main` when `confirm_public_post` is checked.
 
 The development-mode test token is for the tester account. Meta requires App

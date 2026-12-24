@@ -135,6 +135,8 @@ class MatchPostTests(unittest.TestCase):
                 "GITHUB_REPOSITORY": "zforcecodes/instagram-ai-bot",
                 "GITHUB_REF_NAME": "main",
                 "META_GRAPH_API_VERSION": "v23.0",
+                "INSTAGRAM_TEST_IMAGE_PATH": "assets/zforce-logo.jpeg",
+                "INSTAGRAM_TEST_CAPTION": "TEST POST - Please ignore.",
             },
         ):
             publish_test_post()
@@ -148,7 +150,10 @@ class MatchPostTests(unittest.TestCase):
             "https://graph.facebook.com/v23.0",
             "17841452844516901/media",
         ))
-        self.assertIn("TEST POST", meta_post.call_args_list[0].args[2]["caption"])
+        self.assertEqual(
+            meta_post.call_args_list[0].args[2]["caption"],
+            "TEST POST - Please ignore.",
+        )
         self.assertEqual(meta_post.call_args_list[1].args[1], "17841452844516901/media_publish")
 
 

@@ -424,15 +424,33 @@ def publish_test_post():
     if not re.fullmatch(r"v[0-9]+\.[0-9]+", api_version):
         raise RuntimeError("META_GRAPH_API_VERSION must look like v23.0.")
 
-    image_path = LOGO_PATH.as_posix()
+    requested_image_path = Path(
+        os.environ.get("INSTAGRAM_TEST_IMAGE_PATH", LOGO_PATH.as_posix())
+    )
+    if requested_image_path.is_absolute():
+        raise RuntimeError("INSTAGRAM_TEST_IMAGE_PATH must be relative to the repository.")
+    try:
+        repository_root = Path.cwd().resolve()
+        image_path = requested_image_path.resolve(strict=True)
+        relative_image_path = image_path.relative_to(repository_root).as_posix()
+    except (OSError, ValueError) as error:
+        raise RuntimeError("The test image must be an existing repository file.") from error
+    if not image_path.is_file() or image_path.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
+        raise RuntimeError("The test image must be a repository JPEG or PNG file.")
+
     image_url = (
         f"https://raw.githubusercontent.com/{repository}/"
-        f"{urllib.parse.quote(branch, safe='')}/{urllib.parse.quote(image_path, safe='/')}"
+        f"{urllib.parse.quote(branch, safe='')}/{urllib.parse.quote(relative_image_path, safe='/')}"
     )
     _wait_for_public_image(image_url)
     api_base = f"https://graph.facebook.com/{api_version}"
     encoded_user_id = urllib.parse.quote(user_id, safe="")
-    caption = "TEST POST - Please ignore. Verifying Instagram publishing for @thezforce."
+    caption = os.environ.get(
+        "INSTAGRAM_TEST_CAPTION",
+        "TEST POST - Please ignore. Verifying Instagram publishing for @thezforce.",
+    ).strip()
+    if not caption or len(caption) > 2200:
+        raise ValueError("INSTAGRAM_TEST_CAPTION must contain 1 to 2200 characters.")
 
     container = _meta_post(
         api_base,

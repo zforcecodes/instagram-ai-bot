@@ -10,19 +10,18 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFont
 
 
-ARCHIVE_URL = "https://cricsheet.org/downloads/recently_added_30_male_json.zip"
-MATCH_KEY = "ind-vs-sl-2nd-t20i-2026-12-24"
-MATCH_DATE = "2026-12-24"
-MATCH_EVENT = "sri lanka tour of india"
-MATCH_NUMBER = 2
-MATCH_VENUE = "barabati stadium"
-TEAMS = {"India", "Sri Lanka"}
-IMAGE_PATH = Path("public/india-vs-sri-lanka-2nd-t20i-2026.jpg")
-RESULT_PATH = Path("match-result.json")
-STATE_PATH = Path("state/published-result.json")
+ARCHIVE_URLS = (
+    "https://cricsheet.org/downloads/recently_played_30_male_json.zip",
+    "https://cricsheet.org/downloads/recently_played_30_female_json.zip",
+)
+INTERNATIONAL_MATCH_TYPES = {"test", "odi", "t20"}
+AUTOMATION_START_DATE = "2026-12-24"
+PREPARED_PATH = Path("prepared-matches.json")
+STATE_PATH = Path("state/published-matches.json")
+TEMPLATE_PATH = Path("assets/zforce-live-score-template.png")
 LOGO_PATH = Path("assets/zforce-logo.jpeg")
 DATA_CREDIT = "Match data: Cricsheet.org (ODC-By 1.0) https://cricsheet.org/licensing/"
 MAX_ARCHIVE_BYTES = 50 * 1024 * 1024
@@ -32,30 +31,22 @@ def _normalise(value):
     return " ".join(re.sub(r"[^a-z0-9]+", " ", str(value).casefold()).split())
 
 
-def _is_target_match(match):
+def _is_india_international(match):
     info = match.get("info", {})
-    event = info.get("event", {})
-    event_name = _normalise(event.get("name", ""))
-    teams = set(info.get("teams", []))
-    dates = info.get("dates", [])
-    venue = _normalise(info.get("venue", ""))
-    match_number = event.get("match_number")
-
     return (
-        MATCH_DATE in dates
-        and info.get("match_type") in {"IT20", "T20I"}
-        and info.get("gender") == "male"
-        and teams == TEAMS
-        and MATCH_EVENT in event_name
-        and str(match_number) == str(MATCH_NUMBER)
-        and MATCH_VENUE in venue
+        info.get("team_type") == "international"
+        and info.get("gender") in {"male", "female"}
+        and _normalise(info.get("match_type", "")) in INTERNATIONAL_MATCH_TYPES
+        and isinstance(info.get("teams"), list)
+        and len(info["teams"]) == 2
+        and "India" in info["teams"]
     )
 
 
-def _is_final(outcome):
+def _is_final(outcome, teams):
     if not isinstance(outcome, dict):
         return False
-    if outcome.get("winner") in TEAMS:
+    if outcome.get("winner") in teams:
         return True
     return _normalise(outcome.get("result", "")) in {
         "abandoned",
@@ -66,14 +57,16 @@ def _is_final(outcome):
 
 
 def _team_scores(match):
-    scores = {}
+    teams = match.get("info", {}).get("teams", [])
+    scores = {team: [] for team in teams}
     for innings in match.get("innings", []):
         team = innings.get("team")
-        if team not in TEAMS or innings.get("super_over"):
+        if team not in scores or innings.get("super_over"):
             continue
 
         runs = 0
         wickets = 0
+        legal_balls = 0
         for over in innings.get("overs", []):
             for delivery in over.get("deliveries", []):
                 runs += int(delivery.get("runs", {}).get("total", 0))
@@ -82,18 +75,35 @@ def _team_scores(match):
                     for wicket in delivery.get("wickets", [])
                     if _normalise(wicket.get("kind", "")) != "retired hurt"
                 )
-        scores[team] = {"runs": runs, "wickets": min(wickets, 10)}
+                extras = delivery.get("extras", {})
+                if "wides" not in extras and "noballs" not in extras:
+                    legal_balls += 1
+        scores[team].append(
+            {
+                "runs": runs,
+                "wickets": min(wickets, 10),
+                "overs": f"{legal_balls // 6}.{legal_balls % 6}",
+            }
+        )
     return scores
 
 
-def _result_text(outcome):
+def _result_text(outcome, teams):
     winner = outcome.get("winner")
-    margin = outcome.get("by", {})
-    if winner:
+    margin = outcome.get("by") or {}
+    if winner in teams:
+        if "innings" in margin:
+            runs = margin.get("runs", 0)
+            unit = "run" if runs == 1 else "runs"
+            return f"{winner} won by an innings and {runs} {unit}"
         if "runs" in margin:
-            return f"{winner} won by {margin['runs']} runs"
+            runs = margin["runs"]
+            unit = "run" if runs == 1 else "runs"
+            return f"{winner} won by {runs} {unit}"
         if "wickets" in margin:
-            return f"{winner} won by {margin['wickets']} wickets"
+            wickets = margin["wickets"]
+            unit = "wicket" if wickets == 1 else "wickets"
+            return f"{winner} won by {wickets} {unit}"
         return f"{winner} won"
 
     result = _normalise(outcome.get("result", ""))
@@ -105,9 +115,9 @@ def _result_text(outcome):
     }[result]
 
 
-def _download_archive():
+def _download_archive(archive_url):
     request = urllib.request.Request(
-        ARCHIVE_URL,
+        archive_url,
         headers={"User-Agent": "ZForce-Instagram-Results/1.0"},
     )
     content = bytearray()
@@ -122,51 +132,102 @@ def _download_archive():
     return bytes(content)
 
 
-def find_final_match(archive_bytes):
-    matches = []
-    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
-        for name in archive.namelist():
-            if not name.lower().endswith(".json"):
-                continue
-            match = json.loads(archive.read(name))
-            if _is_target_match(match) and _is_final(match.get("info", {}).get("outcome")):
-                matches.append((Path(name).stem, match))
-
-    if len(matches) > 1:
-        raise ValueError("Cricsheet returned multiple completed records for the target match.")
-    if not matches:
-        return None
-
-    cricsheet_id, match = matches[0]
-    outcome = match["info"]["outcome"]
-    scores = _team_scores(match)
-    return {
-        "match_key": MATCH_KEY,
-        "cricsheet_id": cricsheet_id,
-        "date": MATCH_DATE,
-        "event": "Sri Lanka tour of India, 2026",
-        "match": "2nd T20I",
-        "venue": match["info"].get("venue", "Barabati Stadium"),
-        "scores": scores,
-        "result": _result_text(outcome),
-    }
+def _match_format(info):
+    return {"test": "Test", "odi": "ODI", "t20": "T20I"}[
+        _normalise(info.get("match_type", ""))
+    ]
 
 
-def _score_text(team, scores):
-    score = scores.get(team)
-    if score is None:
+def find_final_matches(archive_blobs, start_date=AUTOMATION_START_DATE):
+    matches = {}
+    for archive_bytes in archive_blobs:
+        with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+            for name in archive.namelist():
+                if not name.lower().endswith(".json"):
+                    continue
+                match = json.loads(archive.read(name))
+                info = match.get("info", {})
+                teams = info.get("teams", [])
+                outcome = info.get("outcome")
+                if not _is_india_international(match) or not _is_final(outcome, teams):
+                    continue
+
+                match_dates = info.get("dates", [])
+                if not match_dates:
+                    continue
+                match_date = max(match_dates)
+                if match_date < start_date:
+                    continue
+
+                event = info.get("event", {})
+                event_name = event.get("name", "")
+                match_number = event.get("match_number")
+                stage = event.get("match_type")
+                detail = (
+                    f"Match {match_number}"
+                    if match_number is not None
+                    else stage or ""
+                )
+                match_format = _match_format(info)
+                match_label = " | ".join(
+                    part for part in (event_name, detail, match_format) if part
+                )
+                cricsheet_id = Path(name).stem
+                if not re.fullmatch(r"[A-Za-z0-9_-]+", cricsheet_id):
+                    raise ValueError(f"Unexpected Cricsheet match ID: {cricsheet_id}")
+
+                matches[cricsheet_id] = {
+                    "match_key": cricsheet_id,
+                    "cricsheet_id": cricsheet_id,
+                    "date": match_date,
+                    "teams": teams,
+                    "gender": info["gender"],
+                    "match_type": match_format,
+                    "match_label": match_label,
+                    "venue": info.get("venue", "International cricket"),
+                    "scores": _team_scores(match),
+                    "result": _result_text(outcome, teams),
+                }
+
+    return sorted(
+        matches.values(),
+        key=lambda result: (result["date"], result["cricsheet_id"]),
+    )
+
+
+def _score_text(team, scores, match_type):
+    innings = scores.get(team, [])
+    if not innings:
         return f"{team}: no innings recorded"
-    return f"{team} {score['runs']}/{score['wickets']}"
+    score_parts = []
+    for score in innings:
+        part = f"{score['runs']}/{score['wickets']}"
+        if match_type != "Test":
+            part += f" ({score['overs']} overs)"
+        score_parts.append(part)
+    return f"{team} {' & '.join(score_parts)}"
 
 
 def build_caption(result):
-    india = _score_text("India", result["scores"])
-    sri_lanka = _score_text("Sri Lanka", result["scores"])
+    teams = result["teams"]
+    scores = " | ".join(
+        _score_text(team, result["scores"], result["match_type"])
+        for team in teams
+    )
+    hashtags = ["#TeamIndia", "#Cricket"]
+    hashtags.append(
+        {"Test": "#TestCricket", "ODI": "#ODI", "T20I": "#T20I"}[
+            result["match_type"]
+        ]
+    )
+    if result["gender"] == "female":
+        hashtags.append("#WomenInBlue")
     return (
-        f"India vs Sri Lanka | 2nd T20I\n"
-        f"{india} | {sri_lanka}\n"
+        f"{teams[0]} vs {teams[1]} | {result['match_type']}\n"
+        f"{result['match_label']}\n"
+        f"{scores}\n"
         f"{result['result']}.\n\n"
-        f"#INDvSL #TeamIndia #T20I\n"
+        f"{' '.join(hashtags)}\n"
         f"{DATA_CREDIT}"
     )
 
@@ -199,75 +260,103 @@ def _draw_centered(draw, text, y, font, fill, max_width=940, center_x=540):
     draw.text((x, y - bounds[1]), text, font=font, fill=fill)
 
 
-def render_post(result, logo_path=LOGO_PATH, output_path=IMAGE_PATH):
-    canvas = Image.new("RGB", (1080, 1080), "#101827")
-    draw = ImageDraw.Draw(canvas)
-    gold = "#F4B942"
-    white = "#FFFFFF"
-    muted = "#D3D8E0"
-
-    draw.rectangle((0, 0, 1080, 14), fill=gold)
-    logo = Image.open(logo_path).convert("RGBA")
-    logo = ImageOps.fit(logo, (250, 250), method=Image.Resampling.LANCZOS)
-    mask = Image.new("L", (250, 250), 0)
-    ImageDraw.Draw(mask).ellipse((2, 2, 248, 248), fill=255)
-    logo.putalpha(mask)
-    canvas.paste(logo, (415, 42), logo)
-
-    draw = ImageDraw.Draw(canvas)
-    _draw_centered(draw, "MATCH RESULT", 320, _font(58, bold=True), gold)
-    _draw_centered(draw, "INDIA VS SRI LANKA  |  2ND T20I", 398, _font(32, bold=True), white)
-
-    for x0, team in ((80, "India"), (560, "Sri Lanka")):
-        draw.rounded_rectangle(
-            (x0, 470, x0 + 440, 710),
-            radius=24,
-            fill="#1B2738",
-            outline=gold,
-            width=3,
+def _image_score_text(team, result):
+    innings = result["scores"].get(team, [])
+    if not innings:
+        return "NO SCORE"
+    if result["match_type"] == "Test" and len(innings) > 1:
+        return " & ".join(
+            f"{score['runs']}/{score['wickets']}" for score in innings
         )
+    score = innings[-1]
+    return f"{score['runs']}/{score['wickets']} ({score['overs']} Ov)"
+
+
+def _team_code(team):
+    words = re.findall(r"[A-Za-z]+", team)
+    if len(words) > 1:
+        return "".join(word[0] for word in words[:3]).upper()
+    return words[0][:3].upper() if words else ""
+
+
+def render_post(result, template_path=TEMPLATE_PATH, output_path=None):
+    canvas = Image.open(template_path).convert("RGB")
+    if canvas.size != (768, 768):
+        raise ValueError("The ZForce live-score template must be 768 x 768 pixels.")
+    draw = ImageDraw.Draw(canvas)
+    teams = result["teams"]
+    panels = (
+        {
+            "team": teams[0],
+            "header": (145, 402, 352, 470),
+            "header_color": "#073B82",
+            "code_center": 91,
+            "header_center": 248,
+            "score_box": (45, 488, 342, 579),
+            "score_center": 193,
+        },
+        {
+            "team": teams[1],
+            "header": (523, 402, 720, 470),
+            "header_color": "#710019",
+            "code_center": 484,
+            "header_center": 617,
+            "score_box": (426, 488, 723, 579),
+            "score_center": 575,
+        },
+    )
+    for panel in panels:
+        draw.rectangle(panel["header"], fill=panel["header_color"])
         _draw_centered(
             draw,
-            team.upper(),
-            510,
+            panel["team"].upper(),
+            420,
             _font(30, bold=True),
-            muted,
-            max_width=400,
-            center_x=x0 + 220,
-        )
-        score = result["scores"].get(team)
-        score_label = (
-            f"{score['runs']}/{score['wickets']}"
-            if score is not None
-            else "NO INNINGS"
+            "#FFFFFF",
+            max_width=190,
+            center_x=panel["header_center"],
         )
         _draw_centered(
             draw,
-            score_label,
-            570,
-            _font(64, bold=True),
-            white,
-            max_width=400,
-            center_x=x0 + 220,
+            _team_code(panel["team"]),
+            425,
+            _font(20, bold=True),
+            "#0A2554",
+            max_width=58,
+            center_x=panel["code_center"],
+        )
+        draw.rectangle(panel["score_box"], fill="#FFFFFF")
+        _draw_centered(
+            draw,
+            _image_score_text(panel["team"], result),
+            518,
+            _font(32, bold=True),
+            "#071B45",
+            max_width=285,
+            center_x=panel["score_center"],
         )
 
-    _draw_centered(draw, result["result"].upper(), 775, _font(40, bold=True), gold)
-    _draw_centered(
-        draw,
-        result["venue"],
-        846,
-        _font(26),
-        white,
+    draw.rounded_rectangle(
+        (108, 615, 660, 654),
+        radius=10,
+        fill="#071B45",
+        outline="#F4B942",
+        width=2,
     )
     _draw_centered(
         draw,
-        "DATA: CRICSHEET.ORG  |  ODC-BY 1.0",
-        1002,
-        _font(20),
-        muted,
+        result["result"].upper(),
+        625,
+        _font(18, bold=True),
+        "#FFFFFF",
+        max_width=530,
+        center_x=384,
     )
 
-    output_path = Path(output_path)
+    output_path = Path(
+        output_path
+        or Path("public") / f"india-match-{result['cricsheet_id']}.jpg"
+    )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(output_path, format="JPEG", quality=92, optimize=True)
 
@@ -282,25 +371,57 @@ def _write_action_output(ready):
         print(value.strip())
 
 
+def _load_state():
+    if not STATE_PATH.exists():
+        return {"start_date": AUTOMATION_START_DATE, "published": {}}
+
+    state = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    if not isinstance(state, dict):
+        raise ValueError("Publication state must be a JSON object.")
+    start_date = state.get("start_date", AUTOMATION_START_DATE)
+    if not isinstance(start_date, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", start_date):
+        raise ValueError("Publication state start_date must use YYYY-MM-DD.")
+    published = state.get("published", {})
+    if not isinstance(published, dict):
+        raise ValueError("Publication state published field must be a JSON object.")
+    return {"start_date": start_date, "published": published}
+
+
+def _save_state(state):
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = STATE_PATH.with_suffix(".tmp")
+    temporary_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    temporary_path.replace(STATE_PATH)
+
+
 def prepare():
-    if STATE_PATH.exists():
-        state = json.loads(STATE_PATH.read_text(encoding="utf-8"))
-        if state.get("match_key") == MATCH_KEY and state.get("status") == "published":
-            print("This match has already been published.")
-            _write_action_output(False)
-            return
+    state = _load_state()
+    archives = [_download_archive(url) for url in ARCHIVE_URLS]
+    completed_matches = find_final_matches(archives, state["start_date"])
+    pending_matches = [
+        match
+        for match in completed_matches
+        if match["match_key"] not in state["published"]
+    ]
 
-    match = find_final_match(_download_archive())
-    if match is None:
-        print("The final match data is not in Cricsheet's recent archive yet.")
-        _write_action_output(False)
-        return
+    for match in pending_matches:
+        match["caption"] = build_caption(match)
+        match["image_path"] = (
+            Path("public") / f"india-match-{match['cricsheet_id']}.jpg"
+        ).as_posix()
+        render_post(match, output_path=match["image_path"])
 
-    match["caption"] = build_caption(match)
-    RESULT_PATH.write_text(json.dumps(match, indent=2), encoding="utf-8")
-    render_post(match)
-    print(match["caption"])
-    _write_action_output(True)
+    PREPARED_PATH.write_text(
+        json.dumps(pending_matches, indent=2),
+        encoding="utf-8",
+    )
+    if pending_matches:
+        print(f"Prepared {len(pending_matches)} India international result(s).")
+        for match in pending_matches:
+            print(match["caption"])
+    else:
+        print("No unpublished India international results are available.")
+    _write_action_output(bool(pending_matches))
 
 
 def _meta_post(api_base, endpoint, payload):
@@ -354,58 +475,76 @@ def publish():
         raise RuntimeError("GITHUB_REPOSITORY must identify the public image-hosting repository.")
     if not re.fullmatch(r"v[0-9]+\.[0-9]+", api_version):
         raise RuntimeError("META_GRAPH_API_VERSION must look like v23.0.")
-    if not RESULT_PATH.exists() or not IMAGE_PATH.exists():
-        raise FileNotFoundError("The prepared result JSON or public image is missing.")
+    if not PREPARED_PATH.exists():
+        raise FileNotFoundError("The prepared match list is missing.")
+    prepared_matches = json.loads(PREPARED_PATH.read_text(encoding="utf-8"))
+    if not isinstance(prepared_matches, list):
+        raise ValueError("The prepared match list must be a JSON array.")
+    if not prepared_matches:
+        print("There are no prepared results to publish.")
+        return
 
-    result = json.loads(RESULT_PATH.read_text(encoding="utf-8"))
-    if result.get("match_key") != MATCH_KEY:
-        raise ValueError("Prepared result does not match the configured India vs Sri Lanka fixture.")
-
-    image_relative_path = urllib.parse.quote(IMAGE_PATH.as_posix(), safe="/")
-    image_url = (
-        f"https://raw.githubusercontent.com/{repository}/"
-        f"{urllib.parse.quote(branch, safe='')}/{image_relative_path}"
-    )
-    _wait_for_public_image(image_url)
+    state = _load_state()
     api_base = f"https://graph.facebook.com/{api_version}"
     encoded_user_id = urllib.parse.quote(user_id, safe="")
+    repository_root = Path.cwd().resolve()
 
-    container = _meta_post(
-        api_base,
-        f"{encoded_user_id}/media",
-        {
-            "image_url": image_url,
-            "caption": result["caption"],
-            "access_token": access_token,
-        },
-    )
-    container_id = container.get("id")
-    if not container_id:
-        raise RuntimeError("Meta did not return a media container ID.")
+    for result in prepared_matches:
+        match_key = result.get("match_key")
+        if not isinstance(match_key, str) or not match_key:
+            raise ValueError("Prepared result is missing its Cricsheet match ID.")
+        if match_key in state["published"]:
+            print(f"Skipping already-published match {match_key}.")
+            continue
 
-    published = _meta_post(
-        api_base,
-        f"{encoded_user_id}/media_publish",
-        {
-            "creation_id": container_id,
-            "access_token": access_token,
-        },
-    )
-    media_id = published.get("id")
-    if not media_id:
-        raise RuntimeError("Meta did not return a published media ID.")
+        requested_image_path = Path(result.get("image_path", ""))
+        if requested_image_path.is_absolute():
+            raise ValueError("Prepared image paths must be relative to the repository.")
+        try:
+            image_path = requested_image_path.resolve(strict=True)
+            image_relative_path = image_path.relative_to(repository_root).as_posix()
+        except (OSError, ValueError) as error:
+            raise FileNotFoundError("A prepared result image is missing from the repository.") from error
+        if not image_path.is_file() or not image_relative_path.startswith("public/"):
+            raise ValueError("Prepared result images must be files in the public directory.")
 
-    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    state = {
-        "match_key": MATCH_KEY,
-        "status": "published",
-        "cricsheet_id": result["cricsheet_id"],
-        "instagram_media_id": media_id,
-    }
-    temporary_path = STATE_PATH.with_suffix(".tmp")
-    temporary_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
-    temporary_path.replace(STATE_PATH)
-    print(f"Published Instagram media {media_id}.")
+        image_url = (
+            f"https://raw.githubusercontent.com/{repository}/"
+            f"{urllib.parse.quote(branch, safe='')}/"
+            f"{urllib.parse.quote(image_relative_path, safe='/')}"
+        )
+        _wait_for_public_image(image_url)
+        container = _meta_post(
+            api_base,
+            f"{encoded_user_id}/media",
+            {
+                "image_url": image_url,
+                "caption": result["caption"],
+                "access_token": access_token,
+            },
+        )
+        container_id = container.get("id")
+        if not container_id:
+            raise RuntimeError("Meta did not return a media container ID.")
+
+        published = _meta_post(
+            api_base,
+            f"{encoded_user_id}/media_publish",
+            {
+                "creation_id": container_id,
+                "access_token": access_token,
+            },
+        )
+        media_id = published.get("id")
+        if not media_id:
+            raise RuntimeError("Meta did not return a published media ID.")
+
+        state["published"][match_key] = {
+            "cricsheet_id": result["cricsheet_id"],
+            "instagram_media_id": media_id,
+        }
+        _save_state(state)
+        print(f"Published match {match_key} as Instagram media {media_id}.")
 
 
 def publish_test_post():

@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import tempfile
@@ -9,26 +10,39 @@ from unittest.mock import patch
 from PIL import Image
 
 from scripts.match_post import (
-    MATCH_KEY,
-    _is_target_match,
+    _image_score_text,
+    _is_india_international,
     build_caption,
-    find_final_match,
+    find_final_matches,
+    prepare,
     publish_test_post,
     render_post,
 )
 
 
-def make_match(outcome=True):
-    match = {
+def make_match(
+    outcome=True,
+    match_type="T20",
+    gender="male",
+    team_type="international",
+    teams=None,
+    date="2026-12-24",
+):
+    teams = teams or ["India", "Sri Lanka"]
+    match_outcome = (
+        {"winner": teams[0], "by": {"runs": 12}}
+        if outcome is True
+        else None if outcome is False else outcome
+    )
+    return {
         "info": {
-            "dates": ["2026-12-24"],
+            "dates": [date],
             "event": {"name": "Sri Lanka tour of India", "match_number": 2},
-            "gender": "male",
-            "match_type": "IT20",
-            "outcome": (
-                {"winner": "India", "by": {"runs": 12}} if outcome else None
-            ),
-            "teams": ["India", "Sri Lanka"],
+            "gender": gender,
+            "match_type": match_type,
+            "team_type": team_type,
+            "outcome": match_outcome,
+            "teams": teams,
             "venue": "Barabati Stadium, Cuttack",
         },
         "innings": [
@@ -61,65 +75,146 @@ def make_match(outcome=True):
             },
         ],
     }
-    return match
+
+
+def make_archive(*matches):
+    contents = io.BytesIO()
+    with zipfile.ZipFile(contents, "w") as archive:
+        for name, match in matches:
+            archive.writestr(name, json.dumps(match))
+    return contents.getvalue()
 
 
 class MatchPostTests(unittest.TestCase):
-    def test_matches_only_the_requested_completed_fixture(self):
-        self.assertTrue(_is_target_match(make_match()))
-        wrong_date = make_match()
-        wrong_date["info"]["dates"] = ["2026-12-25"]
-        self.assertFalse(_is_target_match(wrong_date))
+    def test_selects_men_and_women_international_formats_only(self):
+        for match_type in ("Test", "ODI", "T20"):
+            self.assertTrue(
+                _is_india_international(make_match(match_type=match_type))
+            )
+        self.assertTrue(_is_india_international(make_match(gender="female")))
 
-    def test_extracts_final_scores_and_caption_credit(self):
-        match = make_match()
-        archive = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
-        archive.close()
-        try:
-            with zipfile.ZipFile(archive.name, "w") as zipped:
-                zipped.writestr("fixture.json", json.dumps(match))
-            result = find_final_match(Path(archive.name).read_bytes())
-        finally:
-            Path(archive.name).unlink()
+        domestic = make_match()
+        domestic["info"]["team_type"] = "club"
+        self.assertFalse(_is_india_international(domestic))
+        self.assertFalse(
+            _is_india_international(make_match(match_type="MDM"))
+        )
+        self.assertFalse(
+            _is_india_international(make_match(match_type="IT20"))
+        )
+        self.assertFalse(
+            _is_india_international(
+                make_match(teams=["Sri Lanka", "Australia"])
+            )
+        )
 
-        self.assertEqual(result["match_key"], MATCH_KEY)
-        self.assertEqual(result["scores"]["India"], {"runs": 5, "wickets": 1})
-        self.assertEqual(result["scores"]["Sri Lanka"], {"runs": 5, "wickets": 0})
+    def test_extracts_scores_caption_and_credits_for_completed_match(self):
+        archive = make_archive(("1539444.json", make_match()))
+        results = find_final_matches([archive])
+
+        self.assertEqual(len(results), 1)
+        result = results[0]
+        self.assertEqual(result["match_key"], "1539444")
+        self.assertEqual(result["match_type"], "T20I")
+        self.assertEqual(
+            result["scores"]["India"],
+            [{"runs": 5, "wickets": 1, "overs": "0.2"}],
+        )
+        self.assertEqual(
+            result["scores"]["Sri Lanka"],
+            [{"runs": 5, "wickets": 0, "overs": "0.2"}],
+        )
         caption = build_caption(result)
         self.assertIn("India won by 12 runs", caption)
         self.assertIn("Cricsheet.org", caption)
         self.assertIn("https://cricsheet.org/licensing/", caption)
 
-    def test_ignores_unfinished_fixtures(self):
-        match = make_match(outcome=False)
-        archive = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
-        archive.close()
-        try:
-            with zipfile.ZipFile(archive.name, "w") as zipped:
-                zipped.writestr("fixture.json", json.dumps(match))
-            self.assertIsNone(find_final_match(Path(archive.name).read_bytes()))
-        finally:
-            Path(archive.name).unlink()
+    def test_test_match_preserves_multiple_innings_and_draw(self):
+        match = make_match(match_type="Test", outcome={"result": "draw"})
+        match["innings"].append(
+            {
+                "team": "India",
+                "overs": [
+                    {
+                        "over": 0,
+                        "deliveries": [
+                            {"runs": {"total": 4}},
+                            {"runs": {"total": 4}},
+                            {"runs": {"total": 4}},
+                            {"runs": {"total": 4}},
+                            {"runs": {"total": 4}},
+                            {"runs": {"total": 4}},
+                        ],
+                    }
+                ],
+            }
+        )
+        result = find_final_matches([make_archive(("test.json", match))])[0]
 
-    def test_renders_instagram_square_with_supplied_logo(self):
-        match = make_match()
-        archive = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
-        archive.close()
-        try:
-            with zipfile.ZipFile(archive.name, "w") as zipped:
-                zipped.writestr("fixture.json", json.dumps(match))
-            result = find_final_match(Path(archive.name).read_bytes())
-        finally:
-            Path(archive.name).unlink()
+        self.assertEqual(result["result"], "Match drawn")
+        self.assertEqual(
+            [score["runs"] for score in result["scores"]["India"]],
+            [5, 24],
+        )
+        self.assertEqual(_image_score_text("India", result), "5/1 & 24/0")
+        self.assertIn("India 5/1 & 24/0", build_caption(result))
+
+    def test_ignores_unfinished_and_pre_start_date_matches(self):
+        unfinished = make_match(outcome=False)
+        before_start = make_match(date="2026-12-19")
+        archive = make_archive(
+            ("unfinished.json", unfinished),
+            ("older.json", before_start),
+        )
+        self.assertEqual(find_final_matches([archive]), [])
+
+    def test_prepare_skips_previously_published_match_ids(self):
+        archive = make_archive(
+            ("already.json", make_match()),
+            ("new.json", make_match(date="2026-12-25")),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "published.json"
+            prepared_path = Path(directory) / "prepared.json"
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "start_date": "2026-12-24",
+                        "published": {"already": {"instagram_media_id": "123"}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with (
+                patch("scripts.match_post.STATE_PATH", state_path),
+                patch("scripts.match_post.PREPARED_PATH", prepared_path),
+                patch("scripts.match_post.ARCHIVE_URLS", ("male", "female")),
+                patch(
+                    "scripts.match_post._download_archive",
+                    return_value=archive,
+                ),
+                patch("scripts.match_post.render_post") as render,
+            ):
+                prepare()
+
+            prepared = json.loads(prepared_path.read_text(encoding="utf-8"))
+
+        self.assertEqual([match["match_key"] for match in prepared], ["new"])
+        self.assertEqual(render.call_count, 1)
+
+    def test_renders_result_on_supplied_square_template(self):
+        result = find_final_matches([make_archive(("result.json", make_match()))])[0]
+        template_path = Path("assets/zforce-live-score-template.png")
+        original_template = template_path.read_bytes()
 
         with tempfile.TemporaryDirectory() as directory:
-            logo_path = Path(directory) / "logo.jpeg"
             image_path = Path(directory) / "result.jpg"
-            Image.new("RGB", (200, 200), "white").save(logo_path)
-            render_post(result, logo_path, image_path)
+            render_post(result, output_path=image_path)
             with Image.open(image_path) as image:
-                self.assertEqual(image.size, (1080, 1080))
+                self.assertEqual(image.size, (768, 768))
                 self.assertEqual(image.format, "JPEG")
+
+        self.assertEqual(template_path.read_bytes(), original_template)
 
     @patch("scripts.match_post._wait_for_public_image")
     @patch("scripts.match_post._meta_post")
@@ -146,15 +241,21 @@ class MatchPostTests(unittest.TestCase):
             "main/assets/zforce-logo.jpeg"
         )
         wait_for_image.assert_called_once_with(image_url)
-        self.assertEqual(meta_post.call_args_list[0].args[:2], (
-            "https://graph.facebook.com/v23.0",
-            "17841452844516901/media",
-        ))
+        self.assertEqual(
+            meta_post.call_args_list[0].args[:2],
+            (
+                "https://graph.facebook.com/v23.0",
+                "17841452844516901/media",
+            ),
+        )
         self.assertEqual(
             meta_post.call_args_list[0].args[2]["caption"],
             "TEST POST - Please ignore.",
         )
-        self.assertEqual(meta_post.call_args_list[1].args[1], "17841452844516901/media_publish")
+        self.assertEqual(
+            meta_post.call_args_list[1].args[1],
+            "17841452844516901/media_publish",
+        )
 
 
 if __name__ == "__main__":

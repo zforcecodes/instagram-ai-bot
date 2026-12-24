@@ -33,6 +33,7 @@ jobs:
 
       - name: Generate Instagram caption
         run: |
+          LD_LIBRARY_PATH="$PWD/llama/build/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
           ./llama/build/bin/llama-cli \
             -m model.gguf \
             --conversation \

@@ -14,18 +14,18 @@ Cricsheet under the Open Data Commons Attribution License.
 
 ## Before automatic publishing
 
-1. Connect the Instagram Business account to a Facebook Page and create/configure
-   a Meta app for Instagram content publishing using Facebook Login.
+1. Create/configure a Meta app for Instagram API with Instagram Login and add
+   @thezforce as the professional account.
 2. Add these repository Actions secrets under **Settings > Secrets and
    variables > Actions**:
    - `INSTAGRAM_USER_ID`: the Instagram professional account ID.
-   - `INSTAGRAM_ACCESS_TOKEN`: a Facebook Page access token with the
-     `instagram_basic`, `instagram_content_publish`, and `pages_read_engagement`
+   - `INSTAGRAM_ACCESS_TOKEN`: an Instagram User access token with the
+     `instagram_business_basic` and `instagram_business_content_publish`
      permissions.
 3. Keep the repository public. Meta must be able to fetch the generated JPEG
    from its raw GitHub URL.
-4. Ensure the connected Page has completed any required Page Publishing
-   Authorization.
+4. Renew the Instagram User access token when Meta says it is expiring; the
+   workflow does not refresh tokens automatically.
 
 The scheduled workflow checks at 00:30 UTC daily (06:00 India Standard Time).
 Cricsheet is a post-match data source, not a live feed, so the result may appear

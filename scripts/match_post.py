@@ -367,7 +367,7 @@ def publish():
         f"{urllib.parse.quote(branch, safe='')}/{image_relative_path}"
     )
     _wait_for_public_image(image_url)
-    api_base = f"https://graph.facebook.com/{api_version}"
+    api_base = f"https://graph.instagram.com/{api_version}"
     encoded_user_id = urllib.parse.quote(user_id, safe="")
 
     container = _meta_post(

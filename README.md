@@ -14,18 +14,35 @@ Cricsheet under the Open Data Commons Attribution License.
 
 ## Before automatic publishing
 
-1. Create/configure a Meta app for Instagram API with Instagram Login and add
-   @thezforce as the professional account.
-2. Add these repository Actions secrets under **Settings > Secrets and
+1. Configure the Meta app for Instagram API with Unified Login through
+   Facebook Login for Business, and connect @thezforce as the professional
+   account. The configuration must request `instagram_basic` and
+   `instagram_content_publish`.
+2. In **API setup with Unified login**, add @thezforce as an Instagram Tester
+   and accept the invitation in Instagram under **Settings > Apps and
+   websites > Tester Invites**. Then use **Generate access tokens** to create
+   a test token. Meta shows the token only once; do not paste it into chat or
+   commit it to the repository.
+3. Add these repository Actions secrets under **Settings > Secrets and
    variables > Actions**:
    - `INSTAGRAM_USER_ID`: the Instagram professional account ID.
-   - `INSTAGRAM_ACCESS_TOKEN`: an Instagram User access token with the
-     `instagram_business_basic` and `instagram_business_content_publish`
-     permissions.
-3. Keep the repository public. Meta must be able to fetch the generated JPEG
+   - `INSTAGRAM_ACCESS_TOKEN`: a Business Integration System User access
+     token with `instagram_basic` and `instagram_content_publish`.
+4. Keep the repository public. Meta must be able to fetch the generated JPEG
    from its raw GitHub URL.
-4. Renew the Instagram User access token when Meta says it is expiring; the
-   workflow does not refresh tokens automatically.
+5. Renew the system-user access token if Meta says it is expiring; the workflow
+   does not refresh tokens automatically. The publisher uses Meta's
+   `graph.facebook.com` API host for Unified Login.
+
+## Test Instagram publishing
+
+The manual **Instagram Test Post** workflow publishes the repository logo with
+a clear `TEST POST` caption. This is a real, visible post on @thezforce, not a
+dry run. It only runs from `main` when `confirm_public_post` is checked.
+
+The development-mode test token is for the tester account. Meta requires App
+Review for advanced access to live Instagram data; production onboarding also
+requires an HTTPS redirect URL and a webhook endpoint.
 
 The scheduled workflow checks at 00:30 UTC daily (06:00 India Standard Time).
 Cricsheet is a post-match data source, not a live feed, so the result may appear

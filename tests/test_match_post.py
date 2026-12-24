@@ -1,8 +1,10 @@
 import json
+import os
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -11,6 +13,7 @@ from scripts.match_post import (
     _is_target_match,
     build_caption,
     find_final_match,
+    publish_test_post,
     render_post,
 )
 
@@ -117,6 +120,36 @@ class MatchPostTests(unittest.TestCase):
             with Image.open(image_path) as image:
                 self.assertEqual(image.size, (1080, 1080))
                 self.assertEqual(image.format, "JPEG")
+
+    @patch("scripts.match_post._wait_for_public_image")
+    @patch("scripts.match_post._meta_post")
+    def test_publishes_a_clearly_labeled_test_post(
+        self, meta_post, wait_for_image
+    ):
+        meta_post.side_effect = [{"id": "container-id"}, {"id": "media-id"}]
+        with patch.dict(
+            os.environ,
+            {
+                "INSTAGRAM_USER_ID": "17841452844516901",
+                "INSTAGRAM_ACCESS_TOKEN": "test-token",
+                "GITHUB_REPOSITORY": "zforcecodes/instagram-ai-bot",
+                "GITHUB_REF_NAME": "main",
+                "META_GRAPH_API_VERSION": "v23.0",
+            },
+        ):
+            publish_test_post()
+
+        image_url = (
+            "https://raw.githubusercontent.com/zforcecodes/instagram-ai-bot/"
+            "main/assets/zforce-logo.jpeg"
+        )
+        wait_for_image.assert_called_once_with(image_url)
+        self.assertEqual(meta_post.call_args_list[0].args[:2], (
+            "https://graph.facebook.com/v23.0",
+            "17841452844516901/media",
+        ))
+        self.assertIn("TEST POST", meta_post.call_args_list[0].args[2]["caption"])
+        self.assertEqual(meta_post.call_args_list[1].args[1], "17841452844516901/media_publish")
 
 
 if __name__ == "__main__":

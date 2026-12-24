@@ -1,0 +1,41 @@
+name: Instagram Test Post
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_public_post:
+        description: "Publish a visible TEST post to @thezforce"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish-test:
+    if: github.ref == 'refs/heads/main' && inputs.confirm_public_post
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install image dependency
+        run: python -m pip install -r requirements.txt
+
+      - name: Publish visible test post
+        env:
+          INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          META_GRAPH_API_VERSION: v23.0
+        run: python scripts/match_post.py test-publish

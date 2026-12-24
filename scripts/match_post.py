@@ -367,7 +367,7 @@ def publish():
         f"{urllib.parse.quote(branch, safe='')}/{image_relative_path}"
     )
     _wait_for_public_image(image_url)
-    api_base = f"https://graph.instagram.com/{api_version}"
+    api_base = f"https://graph.facebook.com/{api_version}"
     encoded_user_id = urllib.parse.quote(user_id, safe="")
 
     container = _meta_post(
@@ -408,15 +408,70 @@ def publish():
     print(f"Published Instagram media {media_id}.")
 
 
+def publish_test_post():
+    user_id = os.environ.get("INSTAGRAM_USER_ID", "")
+    access_token = os.environ.get("INSTAGRAM_ACCESS_TOKEN", "")
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    branch = os.environ.get("GITHUB_REF_NAME", "main")
+    api_version = os.environ.get("META_GRAPH_API_VERSION", "v23.0")
+
+    if not re.fullmatch(r"\d+", user_id):
+        raise RuntimeError("INSTAGRAM_USER_ID must be the numeric Instagram account ID.")
+    if not access_token:
+        raise RuntimeError("Set INSTAGRAM_ACCESS_TOKEN in GitHub Actions secrets.")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise RuntimeError("GITHUB_REPOSITORY must identify the public image-hosting repository.")
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+", api_version):
+        raise RuntimeError("META_GRAPH_API_VERSION must look like v23.0.")
+
+    image_path = LOGO_PATH.as_posix()
+    image_url = (
+        f"https://raw.githubusercontent.com/{repository}/"
+        f"{urllib.parse.quote(branch, safe='')}/{urllib.parse.quote(image_path, safe='/')}"
+    )
+    _wait_for_public_image(image_url)
+    api_base = f"https://graph.facebook.com/{api_version}"
+    encoded_user_id = urllib.parse.quote(user_id, safe="")
+    caption = "TEST POST - Please ignore. Verifying Instagram publishing for @thezforce."
+
+    container = _meta_post(
+        api_base,
+        f"{encoded_user_id}/media",
+        {
+            "image_url": image_url,
+            "caption": caption,
+            "access_token": access_token,
+        },
+    )
+    container_id = container.get("id")
+    if not container_id:
+        raise RuntimeError("Meta did not return a test media container ID.")
+
+    published = _meta_post(
+        api_base,
+        f"{encoded_user_id}/media_publish",
+        {
+            "creation_id": container_id,
+            "access_token": access_token,
+        },
+    )
+    media_id = published.get("id")
+    if not media_id:
+        raise RuntimeError("Meta did not return a published test media ID.")
+    print(f"Published Instagram test media {media_id}.")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("prepare", "publish"))
+    parser.add_argument("command", choices=("prepare", "publish", "test-publish"))
     args = parser.parse_args()
 
     if args.command == "prepare":
         prepare()
-    else:
+    elif args.command == "publish":
         publish()
+    else:
+        publish_test_post()
 
 
 if __name__ == "__main__":

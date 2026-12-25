@@ -8,6 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -232,6 +233,22 @@ def build_caption(result):
     )
 
 
+def _result_signature(result):
+    teams = sorted(_normalise(team) for team in result["teams"])
+    return "|".join(
+        (result["date"], result["gender"], result["match_type"], *teams)
+    )
+
+
+def _published_signatures(state):
+    return {
+        record["result_signature"]
+        for record in state["published"].values()
+        if isinstance(record, dict)
+        and isinstance(record.get("result_signature"), str)
+    }
+
+
 def _font(size, bold=False):
     candidates = (
         (
@@ -398,10 +415,12 @@ def prepare():
     state = _load_state()
     archives = [_download_archive(url) for url in ARCHIVE_URLS]
     completed_matches = find_final_matches(archives, state["start_date"])
+    published_signatures = _published_signatures(state)
     pending_matches = [
         match
         for match in completed_matches
         if match["match_key"] not in state["published"]
+        and _result_signature(match) not in published_signatures
     ]
 
     for match in pending_matches:
@@ -485,6 +504,7 @@ def publish():
         return
 
     state = _load_state()
+    published_signatures = _published_signatures(state)
     api_base = f"https://graph.facebook.com/{api_version}"
     encoded_user_id = urllib.parse.quote(user_id, safe="")
     repository_root = Path.cwd().resolve()
@@ -493,7 +513,8 @@ def publish():
         match_key = result.get("match_key")
         if not isinstance(match_key, str) or not match_key:
             raise ValueError("Prepared result is missing its Cricsheet match ID.")
-        if match_key in state["published"]:
+        signature = _result_signature(result)
+        if match_key in state["published"] or signature in published_signatures:
             print(f"Skipping already-published match {match_key}.")
             continue
 
@@ -542,7 +563,11 @@ def publish():
         state["published"][match_key] = {
             "cricsheet_id": result["cricsheet_id"],
             "instagram_media_id": media_id,
+            "result_signature": signature,
+            "source": "Cricsheet",
+            "published_at": datetime.now(timezone.utc).isoformat(),
         }
+        published_signatures.add(signature)
         _save_state(state)
         print(f"Published match {match_key} as Instagram media {media_id}.")
 

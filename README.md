@@ -9,8 +9,9 @@ matches and excludes non-official IT20 fixtures. Results played before
 When Cricsheet includes a completed result, the workflow overlays the teams
 and score on the supplied ZForce live-score template and publishes each match
 once to the connected Instagram Business account. Test scores retain separate
-innings. The workflow records each published Cricsheet match ID to prevent
-repeat posts.
+innings. GitHub records each publication's source ID, Instagram media ID,
+time, and match signature; the signature prevents reposting a manually
+published result if Cricsheet adds it later.
 
 It does not scrape Cricbuzz. Cricsheet is the free post-match data source used
 instead; its result availability can lag behind the game. The archive covers

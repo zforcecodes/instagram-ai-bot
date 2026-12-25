@@ -180,7 +180,14 @@ class MatchPostTests(unittest.TestCase):
                 json.dumps(
                     {
                         "start_date": "2026-12-24",
-                        "published": {"already": {"instagram_media_id": "123"}},
+                        "published": {
+                            "cricbuzz-151657": {
+                                "instagram_media_id": "123",
+                                "result_signature": (
+                                    "2026-12-24|male|T20I|india|sri lanka"
+                                ),
+                            }
+                        },
                     }
                 ),
                 encoding="utf-8",

@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -8,7 +9,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -24,8 +25,12 @@ PREPARED_PATH = Path("prepared-matches.json")
 STATE_PATH = Path("state/published-matches.json")
 TEMPLATE_PATH = Path("assets/zforce-live-score-template.png")
 LOGO_PATH = Path("assets/zforce-logo.jpeg")
+FIXTURE_PATH = Path("data/india-fixtures-2026-2027.json")
+PREMATCH_PREPARED_PATH = Path("prepared-prematches.json")
+PREMATCH_STATE_PATH = Path("state/published-prematches.json")
 DATA_CREDIT = "Match data: Cricsheet.org (ODC-By 1.0) https://cricsheet.org/licensing/"
 MAX_ARCHIVE_BYTES = 50 * 1024 * 1024
+INDIA_TIMEZONE = timezone(timedelta(hours=5, minutes=30))
 
 
 def _normalise(value):
@@ -411,6 +416,212 @@ def _save_state(state):
     temporary_path.replace(STATE_PATH)
 
 
+def _fixture_id(fixture):
+    identity = "|".join(
+        str(fixture[field])
+        for field in ("date", "gender", "opponent", "format", "match")
+    )
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20]
+
+
+def _load_fixtures():
+    fixtures = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
+    if not isinstance(fixtures, list):
+        raise ValueError("The fixture calendar must be a JSON array.")
+
+    seen_ids = set()
+    for fixture in fixtures:
+        if not isinstance(fixture, dict):
+            raise ValueError("Every fixture calendar entry must be an object.")
+        required = ("date", "gender", "opponent", "format", "match", "venue", "series", "source_url")
+        if any(not isinstance(fixture.get(field), str) or not fixture[field].strip() for field in required):
+            raise ValueError("Every fixture must include its date, teams, format, venue, series, and source.")
+        try:
+            date.fromisoformat(fixture["date"])
+        except ValueError as error:
+            raise ValueError(f"Fixture date must use YYYY-MM-DD: {fixture['date']}") from error
+        if fixture["gender"] not in {"Men", "Women"}:
+            raise ValueError(f"Unsupported fixture team: {fixture['gender']}")
+        if fixture["format"] not in {"Test", "ODI", "T20I", "T20"}:
+            raise ValueError(f"Unsupported fixture format: {fixture['format']}")
+        if not fixture["source_url"].startswith(("https://", "http://")):
+            raise ValueError("Fixture source URLs must use HTTP or HTTPS.")
+        identifier = _fixture_id(fixture)
+        if identifier in seen_ids:
+            raise ValueError(f"Duplicate fixture in calendar: {fixture['date']} {fixture['match']}")
+        seen_ids.add(identifier)
+    return sorted(fixtures, key=lambda fixture: (fixture["date"], fixture["gender"], fixture["match"]))
+
+
+def _load_prematch_state():
+    if not PREMATCH_STATE_PATH.exists():
+        return {"published": {}}
+    state = json.loads(PREMATCH_STATE_PATH.read_text(encoding="utf-8"))
+    if not isinstance(state, dict) or not isinstance(state.get("published", {}), dict):
+        raise ValueError("Pre-match publication state must contain a published object.")
+    return {"published": state.get("published", {})}
+
+
+def _save_prematch_state(state):
+    PREMATCH_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = PREMATCH_STATE_PATH.with_suffix(".tmp")
+    temporary_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    temporary_path.replace(PREMATCH_STATE_PATH)
+
+
+def build_prematch_caption(fixture):
+    team_name = "India Women" if fixture["gender"] == "Women" else "India"
+    match_date = date.fromisoformat(fixture["date"]).strftime("%d %B %Y")
+    hashtags = ["#TeamIndia", "#Cricket"]
+    hashtags.append(
+        {"Test": "#TestCricket", "ODI": "#ODI", "T20I": "#T20I", "T20": "#Cricket"}[
+            fixture["format"]
+        ]
+    )
+    if fixture["gender"] == "Women":
+        hashtags.append("#WomenInBlue")
+    return (
+        f"UPCOMING MATCH | {team_name} vs {fixture['opponent']}\n"
+        f"{fixture['match']} | {fixture['format']} | {fixture['series']}\n"
+        f"{match_date} | {fixture['venue']}\n\n"
+        f"{' '.join(hashtags)}"
+    )
+
+
+def render_prematch_post(fixture, template_path=TEMPLATE_PATH, output_path=None):
+    canvas = Image.open(template_path).convert("RGB")
+    if canvas.size != (768, 768):
+        raise ValueError("The ZForce live-score template must be 768 x 768 pixels.")
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle(
+        (103, 207, 665, 333),
+        radius=18,
+        fill="#071B45",
+        outline="#F4B942",
+        width=4,
+    )
+    _draw_centered(
+        draw,
+        "UPCOMING MATCH",
+        238,
+        _font(40, bold=True),
+        "#FFFFFF",
+        max_width=520,
+        center_x=384,
+    )
+
+    team_name = "INDIA WOMEN" if fixture["gender"] == "Women" else "INDIA"
+    panels = (
+        {
+            "team": team_name,
+            "code": "IND",
+            "header": (145, 402, 352, 470),
+            "header_color": "#073B82",
+            "code_center": 91,
+            "header_center": 248,
+        },
+        {
+            "team": fixture["opponent"].upper(),
+            "code": _team_code(fixture["opponent"]),
+            "header": (523, 402, 720, 470),
+            "header_color": "#710019",
+            "code_center": 484,
+            "header_center": 617,
+        },
+    )
+    for panel in panels:
+        draw.rectangle(panel["header"], fill=panel["header_color"])
+        _draw_centered(
+            draw,
+            panel["team"],
+            420,
+            _font(28, bold=True),
+            "#FFFFFF",
+            max_width=190,
+            center_x=panel["header_center"],
+        )
+        _draw_centered(
+            draw,
+            panel["code"],
+            425,
+            _font(20, bold=True),
+            "#0A2554",
+            max_width=58,
+            center_x=panel["code_center"],
+        )
+
+    for box in ((45, 488, 342, 579), (426, 488, 723, 579)):
+        draw.rectangle(box, fill="#FFFFFF")
+    match_date = date.fromisoformat(fixture["date"]).strftime("%d %b %Y").upper()
+    _draw_centered(
+        draw,
+        match_date,
+        518,
+        _font(28, bold=True),
+        "#071B45",
+        max_width=280,
+        center_x=193,
+    )
+    _draw_centered(
+        draw,
+        f"{fixture['match']} | {fixture['format']}",
+        500,
+        _font(20, bold=True),
+        "#071B45",
+        max_width=280,
+        center_x=575,
+    )
+    _draw_centered(
+        draw,
+        fixture["venue"].upper(),
+        537,
+        _font(24, bold=True),
+        "#071B45",
+        max_width=280,
+        center_x=575,
+    )
+
+    fixture_id = _fixture_id(fixture)
+    output_path = Path(
+        output_path or Path("public") / f"india-upcoming-{fixture_id}.jpg"
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(output_path, format="JPEG", quality=92, optimize=True)
+
+
+def prepare_prematches(today=None):
+    today = today or datetime.now(INDIA_TIMEZONE).date()
+    target_date = (today + timedelta(days=1)).isoformat()
+    fixtures = _load_fixtures()
+    state = _load_prematch_state()
+    pending = [
+        fixture
+        for fixture in fixtures
+        if fixture["date"] == target_date
+        and _fixture_id(fixture) not in state["published"]
+    ]
+
+    for fixture in pending:
+        fixture["fixture_id"] = _fixture_id(fixture)
+        fixture["caption"] = build_prematch_caption(fixture)
+        fixture["image_path"] = (
+            Path("public") / f"india-upcoming-{fixture['fixture_id']}.jpg"
+        ).as_posix()
+        render_prematch_post(fixture, output_path=fixture["image_path"])
+
+    PREMATCH_PREPARED_PATH.write_text(
+        json.dumps(pending, indent=2),
+        encoding="utf-8",
+    )
+    if pending:
+        print(f"Prepared {len(pending)} India match announcement(s) for {target_date}.")
+        for fixture in pending:
+            print(fixture["caption"])
+    else:
+        print(f"No unpublished India fixtures are scheduled for {target_date}.")
+    _write_action_output(bool(pending))
+
+
 def prepare():
     state = _load_state()
     archives = [_download_archive(url) for url in ARCHIVE_URLS]
@@ -572,6 +783,94 @@ def publish():
         print(f"Published match {match_key} as Instagram media {media_id}.")
 
 
+def publish_prematches():
+    user_id = os.environ.get("INSTAGRAM_USER_ID", "")
+    access_token = os.environ.get("INSTAGRAM_ACCESS_TOKEN", "")
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    branch = os.environ.get("GITHUB_REF_NAME", "main")
+    api_version = os.environ.get("META_GRAPH_API_VERSION", "v23.0")
+    if not user_id or not access_token:
+        raise RuntimeError("Set INSTAGRAM_USER_ID and INSTAGRAM_ACCESS_TOKEN in GitHub Actions secrets.")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise RuntimeError("GITHUB_REPOSITORY must identify the public image-hosting repository.")
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+", api_version):
+        raise RuntimeError("META_GRAPH_API_VERSION must look like v23.0.")
+    if not PREMATCH_PREPARED_PATH.exists():
+        raise FileNotFoundError("The prepared pre-match list is missing.")
+
+    prepared = json.loads(PREMATCH_PREPARED_PATH.read_text(encoding="utf-8"))
+    if not isinstance(prepared, list):
+        raise ValueError("The prepared pre-match list must be a JSON array.")
+    if not prepared:
+        print("There are no prepared match announcements to publish.")
+        return
+
+    state = _load_prematch_state()
+    api_base = f"https://graph.facebook.com/{api_version}"
+    encoded_user_id = urllib.parse.quote(user_id, safe="")
+    repository_root = Path.cwd().resolve()
+    for fixture in prepared:
+        fixture_id = fixture.get("fixture_id")
+        if not isinstance(fixture_id, str) or not re.fullmatch(r"[a-f0-9]{20}", fixture_id):
+            raise ValueError("Prepared fixture is missing a valid fixture ID.")
+        if fixture_id in state["published"]:
+            print(f"Skipping already-published fixture {fixture_id}.")
+            continue
+
+        requested_image_path = Path(fixture.get("image_path", ""))
+        if requested_image_path.is_absolute():
+            raise ValueError("Prepared announcement image paths must be relative to the repository.")
+        try:
+            image_path = requested_image_path.resolve(strict=True)
+            image_relative_path = image_path.relative_to(repository_root).as_posix()
+        except (OSError, ValueError) as error:
+            raise FileNotFoundError("A prepared announcement image is missing from the repository.") from error
+        if not image_path.is_file() or not image_relative_path.startswith("public/"):
+            raise ValueError("Prepared announcement images must be files in the public directory.")
+
+        image_url = (
+            f"https://raw.githubusercontent.com/{repository}/"
+            f"{urllib.parse.quote(branch, safe='')}/"
+            f"{urllib.parse.quote(image_relative_path, safe='/')}"
+        )
+        _wait_for_public_image(image_url)
+        container = _meta_post(
+            api_base,
+            f"{encoded_user_id}/media",
+            {
+                "image_url": image_url,
+                "caption": fixture["caption"],
+                "access_token": access_token,
+            },
+        )
+        container_id = container.get("id")
+        if not container_id:
+            raise RuntimeError("Meta did not return a media container ID.")
+        published = _meta_post(
+            api_base,
+            f"{encoded_user_id}/media_publish",
+            {
+                "creation_id": container_id,
+                "access_token": access_token,
+            },
+        )
+        media_id = published.get("id")
+        if not media_id:
+            raise RuntimeError("Meta did not return a published media ID.")
+
+        state["published"][fixture_id] = {
+            "date": fixture["date"],
+            "gender": fixture["gender"],
+            "opponent": fixture["opponent"],
+            "format": fixture["format"],
+            "match": fixture["match"],
+            "instagram_media_id": media_id,
+            "published_at": datetime.now(timezone.utc).isoformat(),
+        }
+        _save_prematch_state(state)
+        print(f"Published fixture {fixture_id} as Instagram media {media_id}.")
+
+
 def publish_test_post():
     user_id = os.environ.get("INSTAGRAM_USER_ID", "")
     access_token = os.environ.get("INSTAGRAM_ACCESS_TOKEN", "")
@@ -645,13 +944,26 @@ def publish_test_post():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("prepare", "publish", "test-publish"))
+    parser.add_argument(
+        "command",
+        choices=(
+            "prepare",
+            "publish",
+            "prepare-prematches",
+            "publish-prematches",
+            "test-publish",
+        ),
+    )
     args = parser.parse_args()
 
     if args.command == "prepare":
         prepare()
     elif args.command == "publish":
         publish()
+    elif args.command == "prepare-prematches":
+        prepare_prematches()
+    elif args.command == "publish-prematches":
+        publish_prematches()
     else:
         publish_test_post()
 

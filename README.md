@@ -18,6 +18,17 @@ instead; its result availability can lag behind the game. The archive covers
 matches played in the previous 30 days, so a long interruption to scheduled
 checks could cause older results to fall outside the source data.
 
+The same daily workflow also checks
+`data/india-fixtures-2026-2027.json` for matches scheduled for the next
+calendar day in India Standard Time. It creates one announcement per fixture
+using the supplied ZForce template and records successful Instagram media IDs
+in `state/published-prematches.json` to avoid duplicate posts. Fixture dates,
+opponents, venues, and source links are transcribed from the user-provided
+`India_Cricket_Matches_2026_2027.xlsx`; update the JSON calendar when fixtures
+change or new confirmed dates become available. The workbook has no start
+times, so announcements include the date and venue but not a kickoff time, and
+the daily schedule cannot guarantee a precise 24-hour lead time.
+
 The result and scorecard are taken from Cricsheet data; the workflow does not
 use an AI model to invent match facts. The post caption and graphic credit
 Cricsheet under the Open Data Commons Attribution License.
@@ -43,6 +54,13 @@ Cricsheet under the Open Data Commons Attribution License.
 5. Renew the system-user access token if Meta says it is expiring; the workflow
    does not refresh tokens automatically. The publisher uses Meta's
    `graph.facebook.com` API host for Unified Login.
+6. To receive an email when a post publishes or a workflow fails, enable
+   Google's 2-Step Verification, create a Gmail App Password for
+   `zforcesportz@gmail.com`, and add it as a repository Actions secret under
+   **Settings > Secrets and variables > Actions**:
+   - `SMTP_APP_PASSWORD`: its Google App Password (not the account password).
+   Notifications are sent to `zforcesportz@gmail.com`. No email is sent on a
+   normal run when there is no post and no workflow error.
 
 ## Test Instagram publishing
 

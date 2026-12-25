@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 import zipfile
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,12 +12,17 @@ from PIL import Image
 
 from scripts.match_post import (
     _image_score_text,
+    _fixture_id,
     _is_india_international,
     build_caption,
+    build_prematch_caption,
     find_final_matches,
     prepare,
+    prepare_prematches,
+    publish_prematches,
     publish_test_post,
     render_post,
+    render_prematch_post,
 )
 
 
@@ -222,6 +228,151 @@ class MatchPostTests(unittest.TestCase):
                 self.assertEqual(image.format, "JPEG")
 
         self.assertEqual(template_path.read_bytes(), original_template)
+
+    def test_prepares_tomorrows_fixture_once_from_calendar(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prepared_path = Path(directory) / "prepared.json"
+            state_path = Path(directory) / "state.json"
+            image_path = Path(directory) / "india-upcoming.jpg"
+            with (
+                patch("scripts.match_post.FIXTURE_PATH", Path("data/india-fixtures-2026-2027.json")),
+                patch("scripts.match_post.PREMATCH_PREPARED_PATH", prepared_path),
+                patch("scripts.match_post.PREMATCH_STATE_PATH", state_path),
+                patch("scripts.match_post.render_prematch_post") as render,
+                patch("scripts.match_post._write_action_output") as action_output,
+            ):
+                prepare_prematches(date.fromisoformat("2026-12-25"))
+                prepared = json.loads(prepared_path.read_text(encoding="utf-8"))
+
+            self.assertEqual(len(prepared), 1)
+            self.assertEqual(prepared[0]["date"], "2026-12-26")
+            self.assertEqual(prepared[0]["opponent"], "South Africa")
+            self.assertEqual(prepared[0]["gender"], "Women")
+            self.assertIn("India Women vs South Africa", prepared[0]["caption"])
+            self.assertIn("Benoni", prepared[0]["caption"])
+            render.assert_called_once()
+            action_output.assert_called_once_with(True)
+
+    def test_does_not_prepare_a_fixture_on_its_match_date(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prepared_path = Path(directory) / "prepared.json"
+            state_path = Path(directory) / "state.json"
+            with (
+                patch("scripts.match_post.FIXTURE_PATH", Path("data/india-fixtures-2026-2027.json")),
+                patch("scripts.match_post.PREMATCH_PREPARED_PATH", prepared_path),
+                patch("scripts.match_post.PREMATCH_STATE_PATH", state_path),
+                patch("scripts.match_post.render_prematch_post") as render,
+                patch("scripts.match_post._write_action_output") as action_output,
+            ):
+                prepare_prematches(date.fromisoformat("2026-12-26"))
+                prepared = json.loads(prepared_path.read_text(encoding="utf-8"))
+
+            self.assertEqual(
+                [fixture["date"] for fixture in prepared],
+                ["2026-12-27"],
+            )
+            render.assert_called_once()
+            action_output.assert_called_once_with(True)
+
+    def test_skips_fixture_already_in_publication_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prepared_path = Path(directory) / "prepared.json"
+            state_path = Path(directory) / "state.json"
+            with patch("scripts.match_post.FIXTURE_PATH", Path("data/india-fixtures-2026-2027.json")):
+                fixture_id = _fixture_id(
+                    next(
+                        fixture
+                        for fixture in json.loads(
+                            Path("data/india-fixtures-2026-2027.json").read_text(
+                                encoding="utf-8"
+                            )
+                        )
+                        if fixture["date"] == "2026-12-26"
+                    )
+                )
+            state_path.write_text(
+                json.dumps({"published": {fixture_id: {"instagram_media_id": "123"}}}),
+                encoding="utf-8",
+            )
+            with (
+                patch("scripts.match_post.FIXTURE_PATH", Path("data/india-fixtures-2026-2027.json")),
+                patch("scripts.match_post.PREMATCH_PREPARED_PATH", prepared_path),
+                patch("scripts.match_post.PREMATCH_STATE_PATH", state_path),
+                patch("scripts.match_post.render_prematch_post") as render,
+                patch("scripts.match_post._write_action_output") as action_output,
+            ):
+                prepare_prematches(date.fromisoformat("2026-12-25"))
+                prepared = json.loads(prepared_path.read_text(encoding="utf-8"))
+
+            self.assertEqual(prepared, [])
+            render.assert_not_called()
+            action_output.assert_called_once_with(False)
+
+    def test_renders_upcoming_match_on_supplied_template(self):
+        fixture = {
+            "date": "2026-12-26",
+            "gender": "Women",
+            "opponent": "South Africa",
+            "format": "T20I",
+            "match": "1 T20I",
+            "venue": "Benoni",
+            "series": "India Women tour of South Africa",
+            "source_url": "https://example.test/fixtures",
+        }
+        template_path = Path("assets/zforce-live-score-template.png")
+        original_template = template_path.read_bytes()
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "announcement.jpg"
+            render_prematch_post(fixture, output_path=image_path)
+            with Image.open(image_path) as image:
+                self.assertEqual(image.size, (768, 768))
+                self.assertEqual(image.format, "JPEG")
+        self.assertEqual(template_path.read_bytes(), original_template)
+        self.assertIn("26 December 2026", build_prematch_caption(fixture))
+
+    @patch("scripts.match_post._wait_for_public_image")
+    @patch("scripts.match_post._meta_post")
+    def test_publishes_a_match_announcement_once(self, meta_post, wait_for_image):
+        meta_post.side_effect = [{"id": "container-id"}, {"id": "media-id"}]
+        with tempfile.TemporaryDirectory() as directory:
+            prepared_path = Path(directory) / "prepared.json"
+            state_path = Path(directory) / "state.json"
+            fixture = {
+                "fixture_id": "a" * 20,
+                "date": "2026-12-26",
+                "gender": "Women",
+                "opponent": "South Africa",
+                "format": "T20I",
+                "match": "1 T20I",
+                "caption": "UPCOMING MATCH | India Women vs South Africa",
+                "image_path": "public/india-match-151657.jpg",
+            }
+            prepared_path.write_text(json.dumps([fixture]), encoding="utf-8")
+            state_path.write_text(json.dumps({"published": {}}), encoding="utf-8")
+            with (
+                patch("scripts.match_post.PREMATCH_PREPARED_PATH", prepared_path),
+                patch("scripts.match_post.PREMATCH_STATE_PATH", state_path),
+                patch.dict(
+                    os.environ,
+                    {
+                        "INSTAGRAM_USER_ID": "17841452844516901",
+                        "INSTAGRAM_ACCESS_TOKEN": "test-token",
+                        "GITHUB_REPOSITORY": "zforcecodes/instagram-ai-bot",
+                        "GITHUB_REF_NAME": "main",
+                        "META_GRAPH_API_VERSION": "v23.0",
+                    },
+                ),
+            ):
+                publish_prematches()
+                publish_prematches()
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            state["published"]["a" * 20]["instagram_media_id"],
+            "media-id",
+        )
+        self.assertEqual(meta_post.call_count, 2)
+        self.assertEqual(wait_for_image.call_count, 1)
 
     @patch("scripts.match_post._wait_for_public_image")
     @patch("scripts.match_post._meta_post")

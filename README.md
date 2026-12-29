@@ -1,22 +1,24 @@
 # ZForce Cricket Result Publisher
 
-This workflow checks Cricsheet's recently played men's and women's archives
-once a day for completed senior India international Tests, ODIs, and T20Is.
-It uses Cricsheet's `team_type: international` metadata to exclude domestic
-matches and excludes non-official IT20 fixtures. Results played before
+This workflow checks CricketData's currentMatches endpoint once a day
+for completed senior India international Tests, ODIs, and T20Is. It makes
+two requests, at offsets 0 and 25, because the free API paginates recent
+matches. It excludes
+Under-19, A-team, and unfinished matches. Results played before
 24 December 2026 are intentionally ignored.
 
-When Cricsheet includes a completed result, the workflow overlays the teams
+When CricketData includes a completed result, the workflow overlays the teams
 and score on the supplied ZForce live-score template and publishes each match
 once to the connected Instagram Business account. Test scores retain separate
 innings. GitHub records each publication's source ID, Instagram media ID,
 time, and match signature; the signature prevents reposting a manually
-published result if Cricsheet adds it later.
+published result if CricketData adds it later.
 
-It does not scrape Cricbuzz. Cricsheet is the free post-match data source used
-instead; its result availability can lag behind the game. The archive covers
-matches played in the previous 30 days, so a long interruption to scheduled
-checks could cause older results to fall outside the source data.
+It does not scrape Cricbuzz. CricketData is the structured post-match data
+source used instead. The free plan provides 100 API hits/day. The workflow
+uses two hits per daily check. CricketData's currentMatches endpoint may
+retain only recent completed matches, so a long interruption could miss older
+results.
 
 The same daily workflow also checks
 `data/india-fixtures-2026-2027.json` for matches scheduled for the next
@@ -29,9 +31,8 @@ change or new confirmed dates become available. The workbook has no start
 times, so announcements include the date and venue but not a kickoff time, and
 the daily schedule cannot guarantee a precise 24-hour lead time.
 
-The result and scorecard are taken from Cricsheet data; the workflow does not
-use an AI model to invent match facts. The post caption and graphic credit
-Cricsheet under the Open Data Commons Attribution License.
+The result and scorecard are taken from CricketData; the workflow does not
+use an AI model to invent match facts. The post caption credits CricketData.
 
 ## Before automatic publishing
 
@@ -49,6 +50,8 @@ Cricsheet under the Open Data Commons Attribution License.
    - `INSTAGRAM_USER_ID`: the Instagram professional account ID.
    - `INSTAGRAM_ACCESS_TOKEN`: a Business Integration System User access
      token with `instagram_basic` and `instagram_content_publish`.
+   - `CRICKETDATA_API_KEY`: the CricketData API key. The free plan has
+     100 hits/day; this workflow uses two hits per daily check.
 4. Keep the repository public. Meta must be able to fetch the generated JPEG
    from its raw GitHub URL.
 5. Renew the system-user access token if Meta says it is expiring; the workflow
@@ -73,7 +76,7 @@ Review for advanced access to live Instagram data; production onboarding also
 requires an HTTPS redirect URL and a webhook endpoint.
 
 The scheduled workflow checks at 00:30 UTC daily (06:00 India Standard Time).
-Cricsheet is a post-match data source, not a live feed, so the result may appear
+CricketData is a post-match data source, not a live feed, so the result may appear
 later than 24 hours after the game. GitHub scheduled runs can also be delayed.
 GitHub may disable scheduled workflows in public repositories after 60 days
 without repository activity.

@@ -16,6 +16,7 @@ from scripts.match_post import (
     _is_india_international,
     build_caption,
     build_prematch_caption,
+    find_cricketdata_final_matches,
     find_final_matches,
     prepare,
     prepare_prematches,
@@ -132,8 +133,7 @@ class MatchPostTests(unittest.TestCase):
         )
         caption = build_caption(result)
         self.assertIn("India won by 12 runs", caption)
-        self.assertIn("Cricsheet.org", caption)
-        self.assertIn("https://cricsheet.org/licensing/", caption)
+        self.assertIn("CricketData.org", caption)
 
     def test_test_match_preserves_multiple_innings_and_draw(self):
         match = make_match(match_type="Test", outcome={"result": "draw"})
@@ -198,15 +198,19 @@ class MatchPostTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
+            completed = find_final_matches([archive], start_date="2026-12-24")
             with (
                 patch("scripts.match_post.STATE_PATH", state_path),
                 patch("scripts.match_post.PREPARED_PATH", prepared_path),
-                patch("scripts.match_post.ARCHIVE_URLS", ("male", "female")),
                 patch(
-                    "scripts.match_post._download_archive",
-                    return_value=archive,
+                    "scripts.match_post.find_cricketdata_final_matches",
+                    return_value=completed,
                 ),
                 patch("scripts.match_post.render_post") as render,
+                patch.dict(
+                    os.environ,
+                    {"CRICKETDATA_API_KEY": "test-key"},
+                ),
             ):
                 prepare()
 
@@ -214,6 +218,64 @@ class MatchPostTests(unittest.TestCase):
 
         self.assertEqual([match["match_key"] for match in prepared], ["new"])
         self.assertEqual(render.call_count, 1)
+
+    def test_cricketdata_finds_completed_senior_india_matches(self):
+        completed = {
+            "id": "india-sri-lanka",
+            "name": "India vs Sri Lanka, 3rd T20I",
+            "matchType": "t20",
+            "status": "India won by 17 runs",
+            "venue": "Pune",
+            "date": "2026-12-27",
+            "teams": ["India", "Sri Lanka"],
+            "score": [
+                {"r": 259, "w": 6, "o": 20, "inning": "india Inning 1"},
+                {
+                    "r": 242,
+                    "w": 10,
+                    "o": 19.4,
+                    "inning": "India,Sri Lanka Inning 1",
+                },
+            ],
+            "matchEnded": True,
+        }
+        with patch(
+            "scripts.match_post._cricketdata_request",
+            side_effect=[[completed], []],
+        ):
+            results = find_cricketdata_final_matches(
+                "test-key", start_date="2026-12-24"
+            )
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["result"], "India won by 17 runs")
+        self.assertEqual(results[0]["scores"]["India"][0]["runs"], 259)
+        self.assertEqual(results[0]["scores"]["Sri Lanka"][0]["runs"], 242)
+
+    def test_cricketdata_excludes_under_19_and_unfinished_matches(self):
+        unfinished = {
+            "id": "unfinished",
+            "name": "India vs Sri Lanka",
+            "matchType": "t20",
+            "date": "2026-12-27",
+            "teams": ["India", "Sri Lanka"],
+            "matchEnded": False,
+        }
+        under_19 = {
+            "id": "u19",
+            "name": "India Women U19 vs Sri Lanka Women U19",
+            "matchType": "t20",
+            "date": "2026-12-27",
+            "teams": ["India Women U19", "Sri Lanka Women U19"],
+            "matchEnded": True,
+        }
+        with patch(
+            "scripts.match_post._cricketdata_request",
+            side_effect=[[unfinished, under_19], []],
+        ):
+            results = find_cricketdata_final_matches(
+                "test-key", start_date="2026-12-24"
+            )
+        self.assertEqual(results, [])
 
     def test_renders_result_on_supplied_square_template(self):
         result = find_final_matches([make_archive(("result.json", make_match()))])[0]

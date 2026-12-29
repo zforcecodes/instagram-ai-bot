@@ -19,6 +19,8 @@ ARCHIVE_URLS = (
     "https://cricsheet.org/downloads/recently_played_30_male_json.zip",
     "https://cricsheet.org/downloads/recently_played_30_female_json.zip",
 )
+CRICKETDATA_API_BASE = "https://api.cricapi.com/v1"
+CRICKETDATA_OFFSETS = (0, 25)
 INTERNATIONAL_MATCH_TYPES = {"test", "odi", "t20"}
 AUTOMATION_START_DATE = "2026-12-24"
 PREPARED_PATH = Path("prepared-matches.json")
@@ -28,7 +30,7 @@ LOGO_PATH = Path("assets/zforce-logo.jpeg")
 FIXTURE_PATH = Path("data/india-fixtures-2026-2027.json")
 PREMATCH_PREPARED_PATH = Path("prepared-prematches.json")
 PREMATCH_STATE_PATH = Path("state/published-prematches.json")
-DATA_CREDIT = "Match data: Cricsheet.org (ODC-By 1.0) https://cricsheet.org/licensing/"
+DATA_CREDIT = "Match data: CricketData.org"
 MAX_ARCHIVE_BYTES = 50 * 1024 * 1024
 INDIA_TIMEZONE = timezone(timedelta(hours=5, minutes=30))
 
@@ -136,6 +138,135 @@ def _download_archive(archive_url):
             if len(content) > MAX_ARCHIVE_BYTES:
                 raise ValueError("Cricsheet recent-match archive exceeded 50 MB.")
     return bytes(content)
+
+
+def _cricketdata_request(api_key, offset):
+    query = urllib.parse.urlencode({"apikey": api_key, "offset": offset})
+    request = urllib.request.Request(
+        f"{CRICKETDATA_API_BASE}/currentMatches?{query}",
+        headers={"User-Agent": "ZForce-Instagram-Results/1.0"},
+    )
+    with urllib.request.urlopen(request, timeout=45) as response:
+        body = json.loads(response.read().decode("utf-8"))
+    if body.get("status") != "success":
+        raise RuntimeError(
+            f"CricketData currentMatches failed: {body.get('status', 'unknown')}"
+        )
+    data = body.get("data")
+    if not isinstance(data, list):
+        raise ValueError("CricketData currentMatches data must be a JSON array.")
+    return data
+
+
+def _cricketdata_team_map(match):
+    teams = match.get("teams", [])
+    if not isinstance(teams, list) or len(teams) != 2:
+        return None
+    india_team = next(
+        (
+            team
+            for team in teams
+            if team in {"India", "India Women"}
+        ),
+        None,
+    )
+    if india_team is None:
+        return None
+    opponent = next(team for team in teams if team != india_team)
+    if any(token in opponent.casefold() for token in ("u19", " emerging", " a")):
+        return None
+    return india_team, opponent
+
+
+def _cricketdata_score_map(match, teams):
+    scores = {team: [] for team in teams}
+    score_rows = match.get("score", [])
+    if not isinstance(score_rows, list):
+        return scores
+
+    for index, row in enumerate(score_rows):
+        if not isinstance(row, dict):
+            continue
+        inning = _normalise(row.get("inning", ""))
+        matched_team = None
+        for team in teams:
+            team_normalised = _normalise(team)
+            if inning.startswith(team_normalised + " inning "):
+                matched_team = team
+                break
+        if matched_team is None:
+            combined = inning.replace(" inning ", "|").split("|", 1)[0]
+            combined_teams = [
+                part.strip() for part in combined.split(",") if part.strip()
+            ]
+            if combined_teams:
+                matched_team = next(
+                    (
+                        team
+                        for team in teams
+                        if _normalise(team) == combined_teams[-1]
+                    ),
+                    None,
+                )
+        if matched_team is None and index < len(teams):
+            matched_team = teams[index]
+        if matched_team is None:
+            continue
+        try:
+            runs = int(row.get("r", 0))
+            wickets = int(row.get("w", 0))
+        except (TypeError, ValueError):
+            continue
+        overs = str(row.get("o", "0"))
+        scores[matched_team].append(
+            {"runs": runs, "wickets": min(wickets, 10), "overs": overs}
+        )
+    return scores
+
+
+def find_cricketdata_final_matches(api_key, start_date=AUTOMATION_START_DATE):
+    matches = {}
+    for offset in CRICKETDATA_OFFSETS:
+        for match in _cricketdata_request(api_key, offset):
+            if match.get("matchEnded") is not True:
+                continue
+            team_map = _cricketdata_team_map(match)
+            if team_map is None:
+                continue
+            match_type = _normalise(match.get("matchType", ""))
+            if match_type not in {"test", "odi", "t20"}:
+                continue
+            match_date = match.get("date", "")
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", match_date):
+                continue
+            if match_date < start_date:
+                continue
+            india_team, opponent = team_map
+            teams = match.get("teams", [])
+            gender = "female" if india_team == "India Women" else "male"
+            match_id = match.get("id")
+            if not isinstance(match_id, str) or not re.fullmatch(
+                r"[A-Za-z0-9_-]+", match_id
+            ):
+                raise ValueError("Unexpected CricketData match ID.")
+            matches[match_id] = {
+                "match_key": match_id,
+                "cricsheet_id": match_id,
+                "date": match_date,
+                "teams": teams,
+                "gender": gender,
+                "match_type": {"test": "Test", "odi": "ODI", "t20": "T20I"}[
+                    match_type
+                ],
+                "match_label": match.get("name", "India international"),
+                "venue": match.get("venue", "International cricket"),
+                "scores": _cricketdata_score_map(match, teams),
+                "result": match.get("status", "Match completed"),
+            }
+    return sorted(
+        matches.values(),
+        key=lambda result: (result["date"], result["match_key"]),
+    )
 
 
 def _match_format(info):
@@ -624,8 +755,14 @@ def prepare_prematches(today=None):
 
 def prepare():
     state = _load_state()
-    archives = [_download_archive(url) for url in ARCHIVE_URLS]
-    completed_matches = find_final_matches(archives, state["start_date"])
+    api_key = os.environ.get("CRICKETDATA_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError(
+            "Set CRICKETDATA_API_KEY in GitHub Actions secrets."
+        )
+    completed_matches = find_cricketdata_final_matches(
+        api_key, state["start_date"]
+    )
     published_signatures = _published_signatures(state)
     pending_matches = [
         match
@@ -775,7 +912,7 @@ def publish():
             "cricsheet_id": result["cricsheet_id"],
             "instagram_media_id": media_id,
             "result_signature": signature,
-            "source": "Cricsheet",
+            "source": "CricketData",
             "published_at": datetime.now(timezone.utc).isoformat(),
         }
         published_signatures.add(signature)
